@@ -2,6 +2,13 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [1.14.3](https://github.com/launchdarkly/eventsource/compare/v1.14.2...v1.14.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* Retry backoff no longer stays elevated on busy streams that drop shortly after an event ([#84](https://github.com/launchdarkly/eventsource/issues/84)) ([ad3f7c5](https://github.com/launchdarkly/eventsource/commit/ad3f7c5d0e6c23ff95b40aa288e11eb0999f4e85))
+
 ## [1.14.2](https://github.com/launchdarkly/eventsource/compare/v1.14.1...v1.14.2) (2026-10-28)
 
 
