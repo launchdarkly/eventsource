@@ -7,17 +7,17 @@ import (
 )
 
 type streamOptions struct {
-	initialRetry          *time.Duration
-	backoffMaxDelay       *time.Duration
-	jitterRatio           *float64
-	retryResetInterval    *time.Duration
-	httpClient            *http.Client
-	lastEventID           string
-	logger                Logger
-	readTimeout           time.Duration
-	initialRetryTimeout   time.Duration
-	errorHandler          StreamErrorHandler
-	queryParamsFunc       *func(existing url.Values) url.Values
+	initialRetry            *time.Duration
+	backoffMaxDelay         *time.Duration
+	jitterRatio             *float64
+	retryResetInterval      *time.Duration
+	httpClient              *http.Client
+	lastEventID             string
+	logger                  Logger
+	readTimeout             time.Duration
+	initialRetryTimeout     time.Duration
+	errorHandler            StreamErrorHandler
+	queryParamsFunc         *func(existing url.Values) url.Values
 	defaultRetryProfile     *RetryProfile
 	registeredRetryProfiles []*RetryProfile
 }
@@ -126,9 +126,10 @@ func (o canRetryFirstConnectionOption) apply(s *streamOptions) error {
 //
 // If the timeout is nonzero, an initial connection failure when subscribing will not cause an
 // error result, but will trigger the same retry logic as if an existing connection had failed.
-// The stream constructor will not return until a connection has been made, or until the
-// specified timeout expires, if the timeout is positive; if the timeout is negative, it
-// will continue retrying indefinitely.
+// A positive timeout covers all initial HTTP attempts and the delays between them.
+// Expiry during an HTTP attempt returns context.DeadlineExceeded. Expiry during
+// backoff returns the last connection error. Once the stream is established,
+// this timeout no longer applies. A negative timeout allows indefinite retries.
 //
 // The default value is zero: an initial connection failure will not be retried.
 func StreamOptionCanRetryFirstConnection(initialRetryTimeout time.Duration) StreamOption {
