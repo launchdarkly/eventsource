@@ -45,6 +45,7 @@ type Stream struct {
 	closeOnce      sync.Once
 	closer         chan struct{}
 	cancelCtxWatch func() bool
+	cancelHTTP     context.CancelFunc
 }
 
 var (
@@ -152,22 +153,30 @@ func SubscribeWithRequestAndOptions(request *http.Request, options ...StreamOpti
 		}
 	}()
 
-	var initialRetryTimeoutCh <-chan time.Time
-	var lastError error
+	// A request deadline would also expire the body of a healthy SSE stream.
+	// Use a single timer across attempts and disarm it when headers arrive.
+	var startup *time.Timer
 	if configuredOptions.initialRetryTimeout > 0 {
-		initialRetryTimeoutCh = time.After(configuredOptions.initialRetryTimeout)
+		startup = time.AfterFunc(configuredOptions.initialRetryTimeout, stream.cancelHTTP)
+		defer startup.Stop()
 	}
 	for {
 		r, h, err := stream.connect()
+		// A transport may return a valid response concurrently with cancellation.
+		// Stop can lose to the timer before its callback has canceled the request.
+		expired := err == nil && startup != nil && !startup.Stop()
+		if expired || stream.req.Context().Err() != nil {
+			if r != nil {
+				_ = r.Close()
+			}
+			if ctxErr := request.Context().Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, context.DeadlineExceeded
+		}
 		if err == nil {
 			go stream.stream(r, h)
 			return stream, nil
-		}
-		lastError = err
-		// If the caller cancelled the request's context, abort the retry loop
-		// immediately with the context error and don't invoke error handler.
-		if ctxErr := request.Context().Err(); ctxErr != nil {
-			return nil, ctxErr
 		}
 		if configuredOptions.initialRetryTimeout == 0 {
 			return nil, err
@@ -189,13 +198,12 @@ func SubscribeWithRequestAndOptions(request *http.Request, options ...StreamOpti
 		}
 		nextRetryCh := time.After(delay)
 		select {
-		case <-request.Context().Done():
-			return nil, request.Context().Err()
-		case <-initialRetryTimeoutCh:
-			if lastError == nil {
-				lastError = errors.New("timeout elapsed while waiting to connect")
+		case <-stream.req.Context().Done():
+			if ctxErr := request.Context().Err(); ctxErr != nil {
+				return nil, ctxErr
 			}
-			return nil, lastError
+			// Preserve the last connection error if the timeout fired during backoff.
+			return nil, err
 		case <-nextRetryCh:
 			continue
 		}
@@ -205,11 +213,13 @@ func SubscribeWithRequestAndOptions(request *http.Request, options ...StreamOpti
 func newStream(request *http.Request, configuredOptions streamOptions) *Stream {
 	retryDelay := newRetryDelayStrategyFromOptions(&configuredOptions, 0)
 
+	ctx, cancel := context.WithCancel(request.Context())
 	stream := &Stream{
 		c:            configuredOptions.httpClient,
 		lastEventID:  configuredOptions.lastEventID,
 		readTimeout:  configuredOptions.readTimeout,
-		req:          request,
+		req:          request.WithContext(ctx),
+		cancelHTTP:   cancel,
 		retryDelay:   retryDelay,
 		Events:       make(chan Event),
 		errorHandler: configuredOptions.errorHandler,
@@ -259,10 +269,12 @@ func (stream *Stream) Restart() {
 	}
 }
 
-// Close closes the stream permanently. It is safe for concurrent access and can be called multiple times.
+// Close closes the stream permanently, including any pending HTTP request.
+// It is safe for concurrent access and can be called multiple times.
 func (stream *Stream) Close() {
 	stream.closeOnce.Do(func() {
 		close(stream.closer)
+		stream.cancelHTTP()
 		if stream.cancelCtxWatch != nil {
 			stream.cancelCtxWatch()
 			stream.cancelCtxWatch = nil
@@ -408,6 +420,8 @@ NewStream:
 				continue NewStream
 			case err := <-errs:
 				if !reportErrorAndMaybeContinue(err) {
+					// Cancellation can unblock Decode before we select stream.closer.
+					discardCurrentStream()
 					break NewStream
 				}
 				discardCurrentStream()
